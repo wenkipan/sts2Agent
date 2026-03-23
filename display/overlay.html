@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>STS2 Agent Overlay</title>
+    <link rel="stylesheet" href="/overlay.css" />
+  </head>
+  <body>
+    <main id="overlay-root">
+      <header id="overlay-header">
+        <div class="title-wrap">
+          <span class="live-dot"></span>
+          <span class="title">AGENT FEED</span>
+          <span id="status" class="status">connecting</span>
+        </div>
+        <div class="header-right">
+          <button id="layout-reset" class="layout-reset" type="button" title="重置位置和尺寸">reset</button>
+          <div id="source" class="source">source: -</div>
+        </div>
+      </header>
+      <section id="feed" aria-live="polite" aria-label="live log feed"></section>
+      <div id="resize-se" class="resize-handle resize-se" title="拖拽调整尺寸"></div>
+      <div id="resize-e" class="resize-handle resize-e" title="拖拽调整宽度"></div>
+      <div id="resize-s" class="resize-handle resize-s" title="拖拽调整高度"></div>
+    </main>
+    <script type="module" src="/overlay.js"></script>
+  </body>
+</html>

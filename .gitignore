@@ -1,0 +1,10 @@
+.claude/
+logs/
+agent/node_modules/
+decompiled/
+sts2.sln
+.env
+mod/bin/
+mod/obj/
+mod/tests
+mode

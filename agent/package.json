@@ -1,0 +1,17 @@
+{
+  "name": "sts2-agent",
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "start": "tsx src/main.ts"
+  },
+  "dependencies": {
+    "@anthropic-ai/claude-agent-sdk": "^0.2",
+    "dotenv": "^16"
+  },
+  "devDependencies": {
+    "@types/node": "^25.5.0",
+    "tsx": "^4",
+    "typescript": "^5"
+  }
+}
