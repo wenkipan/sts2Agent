@@ -68,7 +68,7 @@ public static class ActionRouter
         {
             "play_card" => await PlayCard(root),
             "play_cards" => await PlayCards(root),
-            "end_turn" => EndTurn(),
+            "end_turn" => await EndTurn(),
             "use_potion" => await UsePotion(root),
             "discard_potion" => await DiscardPotion(root),
             "choose" => await Choose(root),
@@ -230,7 +230,7 @@ public static class ActionRouter
         return Ok();
     }
 
-    private static string EndTurn()
+    private static async Task<string> EndTurn()
     {
         var cm = CombatManager.Instance;
         if (!cm.IsInProgress || !cm.IsPlayPhase) return Error("Not in play phase");
@@ -240,6 +240,7 @@ public static class ActionRouter
 
         Log.Info("[Agent] Ending turn");
         PlayerCmd.EndTurn(player, canBackOut: false);
+        await WaitForDecisionState(timeoutMs: 60000);
         return Ok();
     }
 
@@ -993,6 +994,91 @@ public static class ActionRouter
         }
     }
 
+    private static DecisionStateSnapshot ReadDecisionStateSnapshot()
+    {
+        var (phase, context) = StateReader.DetectPhasePublic();
+        string? turn = phase == "combat"
+            ? (CombatManager.Instance.IsPlayPhase ? "player" : "enemy")
+            : null;
+        return new DecisionStateSnapshot(phase, turn, context);
+    }
+
+    private static async Task WaitForDecisionState(int timeoutMs = 60000)
+    {
+        for (int i = 0; i < timeoutMs / 50; i++)
+        {
+            await Task.Delay(50);
+            try
+            {
+                var snapshot = ReadDecisionStateSnapshot();
+                if (!DecisionState.IsDecisionReady(snapshot))
+                    continue;
+
+                await WaitUntilInteractable(snapshot.Phase, snapshot.Context);
+                return;
+            }
+            catch
+            {
+                // Phase detection can fail while scenes are transitioning.
+            }
+        }
+
+        Log.Info("[Agent] WaitForDecisionState timed out");
+    }
+
+    private static async Task WaitUntilInteractable(string phase, string? context)
+    {
+        if (phase == "combat")
+        {
+            for (int i = 0; i < 60; i++)
+            {
+                var cm = CombatManager.Instance;
+                var cs = cm.DebugOnlyGetState();
+                if (cs != null)
+                {
+                    var player = LocalContext.GetMe(cs);
+                    if (player?.PlayerCombatState != null) return;
+                }
+                await Task.Delay(50);
+            }
+
+            return;
+        }
+
+        if (context == "rest_site")
+        {
+            await WaitUntil(() =>
+            {
+                var room = NRun.Instance?.RestSiteRoom;
+                return room != null && UiHelper.FindAll<NRestSiteButton>(room).Count > 0;
+            });
+            return;
+        }
+
+        if (context == "event")
+        {
+            await WaitUntil(() =>
+            {
+                var er = NRun.Instance?.EventRoom;
+                if (er == null) return false;
+                if (UiHelper.FindAll<NEventOptionButton>(er).Count > 0) return true;
+                if (er.Layout is NAncientEventLayout ael)
+                {
+                    var hb = ((Node)ael).GetNodeOrNull<NClickableControl>("%DialogueHitbox");
+                    if (hb is Control c && c.Visible && hb.IsEnabled) return true;
+                }
+                return false;
+            });
+            return;
+        }
+
+        if (context == "shop")
+        {
+            await WaitUntil(() =>
+                NRun.Instance?.MerchantRoom?.Inventory?.GetAllSlots()?.Any() == true);
+        }
+    }
+
     // ── Helpers ─────────────────────────────────────────────
 
     private static string Ok()
@@ -1018,50 +1104,7 @@ public static class ActionRouter
                 var (phase, context) = StateReader.DetectPhasePublic();
                 if (phase != oldPhase || context != oldContext)
                 {
-                    // Wait for new scene to be fully interactable
-                    if (phase == "combat")
-                    {
-                        for (int j = 0; j < 60; j++)
-                        {
-                            var cm = CombatManager.Instance;
-                            var cs = cm.DebugOnlyGetState();
-                            if (cs != null)
-                            {
-                                var player = LocalContext.GetMe(cs);
-                                if (player?.PlayerCombatState != null) break;
-                            }
-                            await Task.Delay(50);
-                        }
-                    }
-                    else if (context == "rest_site")
-                    {
-                        await WaitUntil(() =>
-                        {
-                            var room = NRun.Instance?.RestSiteRoom;
-                            return room != null && UiHelper.FindAll<NRestSiteButton>(room).Count > 0;
-                        });
-                    }
-                    else if (context == "event")
-                    {
-                        await WaitUntil(() =>
-                        {
-                            var er = NRun.Instance?.EventRoom;
-                            if (er == null) return false;
-                            if (UiHelper.FindAll<NEventOptionButton>(er).Count > 0) return true;
-                            // Ancient event: dialogue hitbox visible
-                            if (er.Layout is NAncientEventLayout ael)
-                            {
-                                var hb = ((Node)ael).GetNodeOrNull<NClickableControl>("%DialogueHitbox");
-                                if (hb is Control c && c.Visible && hb.IsEnabled) return true;
-                            }
-                            return false;
-                        });
-                    }
-                    else if (context == "shop")
-                    {
-                        await WaitUntil(() =>
-                            NRun.Instance?.MerchantRoom?.Inventory?.GetAllSlots()?.Any() == true);
-                    }
+                    await WaitUntilInteractable(phase, context);
                     return Ok();
                 }
             }

@@ -302,12 +302,6 @@ export const __test__ = {
   formatActionResult,
 };
 
-function formatActionOkOnly(data: any): string {
-  if (!data || typeof data !== "object") return String(data);
-  if (data.ok === false) return `ERROR: ${data.error}`;
-  return "OK";
-}
-
 // ── MCP Server factory ───────────────────────────────────
 
 export function createGameTools(
@@ -423,18 +417,18 @@ export function createGameTools(
 
       tool(
         "end_turn",
-        `结束当前回合。仅在 phase=combat 且 turn=player 时使用。
+        `结束当前回合，并等待直到下一个可决策状态后返回。仅在 phase=combat 且 turn=player 时使用。
 
 何时调用：
 - 本回合所有想打的牌已通过 play_cards 打出后
 - 能量用尽或剩余手牌不值得/无法打出时
-- 调用后游戏进入敌人回合，需接着调用 wait_for_player_turn 等待`,
+- 返回值直接包含下一次决策所需的完整状态`,
         {},
         async () => {
           const data = await gameApi("POST", "/action", {
             type: "end_turn",
           });
-          return text(formatActionOkOnly(data));
+          return text(formatActionResult(data));
         },
       ),
 
@@ -480,29 +474,6 @@ export function createGameTools(
         },
       ),
 
-      tool(
-        "wait_for_player_turn",
-        `等待敌人回合结束，返回新的战斗状态。
-
-何时调用：仅在 phase=combat 且 turn=enemy 时
-- end_turn 后 phase 仍是 combat 时，先调此工具等待敌人行动完毕
-- 返回值包含新回合的完整状态（新手牌、敌人新意图等），直接用于下一轮决策
-- 最长等待 60 秒，超时返回当前状态`,
-        {},
-        async () => {
-          for (let i = 0; i < 120; i++) {
-            const data = (await gameApi("GET", "/phase")) as any;
-            if (data.phase !== "combat" || data.turn === "player") {
-              return text(formatState(data, ["detail", "potions", "relics"]));
-            }
-            await new Promise((r) => setTimeout(r, 500));
-          }
-          // 超时后返回当前状态
-          const data = await gameApi("GET", "/phase");
-          return text(formatState(data as any, ["detail", "potions", "relics"]));
-        },
-        { annotations: { readOnly: true } },
-      ),
     ],
   });
 }

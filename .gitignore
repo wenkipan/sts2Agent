@@ -6,5 +6,6 @@ sts2.sln
 .env
 mod/bin/
 mod/obj/
-mod/tests
+mod/tests/**/bin/
+mod/tests/**/obj/
 mode

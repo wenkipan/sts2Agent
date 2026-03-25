@@ -1,6 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { __test__ } from "./game-tools.js";
+
+const here = dirname(fileURLToPath(import.meta.url));
 
 const combatState = {
   phase: "combat",
@@ -99,4 +104,23 @@ test("non-combat choose options include descriptions when available", () => {
     output,
     /\[0\] CARD\.PILLAGE \(1\) Attack — 造成6点伤害。抽牌直到你抽到一张非攻击牌。/,
   );
+});
+
+test("end_turn uses full action-result formatting", () => {
+  const source = readFileSync(resolve(here, "game-tools.ts"), "utf8");
+  const endTurnStart = source.indexOf('tool(\n        "end_turn"');
+  const nextToolStart = source.indexOf('tool(\n        "use_potion"', endTurnStart);
+  const endTurnBlock = source.slice(endTurnStart, nextToolStart);
+
+  assert.notEqual(endTurnStart, -1);
+  assert.match(endTurnBlock, /formatActionResult\(data\)/);
+  assert.doesNotMatch(endTurnBlock, /formatActionOkOnly\(data\)/);
+});
+
+test("agent-facing surface no longer references wait_for_player_turn", () => {
+  const gameToolsSource = readFileSync(resolve(here, "game-tools.ts"), "utf8");
+  const promptSource = readFileSync(resolve(here, "../prompts/main-system.md"), "utf8");
+
+  assert.doesNotMatch(gameToolsSource, /wait_for_player_turn/);
+  assert.doesNotMatch(promptSource, /wait_for_player_turn/);
 });

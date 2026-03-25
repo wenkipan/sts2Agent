@@ -28,6 +28,12 @@ curl -X POST localhost:5555/action -d '{"type":"play_card","card_index":0,"targe
 
 # 结束回合
 curl -X POST localhost:5555/action -d '{"type":"end_turn"}'
+# end_turn 会等待到下一次可决策状态再返回，而不是先返回 enemy-turn 快照。
+# 预期结果：
+# - phase=combat, turn=player
+# - 或 phase=choose
+# - 或 phase=game_over
+# - 或 phase=main_menu
 
 # 使用药水
 curl -X POST localhost:5555/action -d '{"type":"use_potion","potion_index":0}'

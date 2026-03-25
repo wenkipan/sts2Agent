@@ -6,9 +6,8 @@
 - `get_state` — 获取当前游戏状态
 - `choose` — 选择选项或跳过/离开
 - `play_cards` — 按顺序打出多张手牌
-- `end_turn` — 结束当前回合
+- `end_turn` — 结束当前回合并直接返回下一次可决策状态
 - `use_potion` — 使用药水
-- `wait_for_player_turn` — 等待敌人回合结束
 
 每个工具的描述中包含详细的使用场景和决策要点，调用前请参阅。
 
@@ -23,6 +22,7 @@
 1. 调用 `get_state` 获取当前状态
 2. 根据 phase 决策并执行
 3. 利用工具返回值（含新状态）继续决策，无需重复调用 get_state
+4. 在战斗中，通常按 `play_cards` 后直接调用 `end_turn`，然后基于它返回的新状态继续决策
 
 ## game_over
 
