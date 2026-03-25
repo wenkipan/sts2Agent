@@ -244,7 +244,7 @@ public static class StateReader
                     ["index"] = i,
                     ["col"] = children[i].coord.col,
                     ["row"] = children[i].coord.row,
-                    ["type"] = children[i].PointType.ToString().ToLower()
+                    ["type"] = AgentUiPolicy.ToApiMapPointType(children[i].PointType)
                 });
             }
         }
@@ -259,7 +259,7 @@ public static class StateReader
                     ["index"] = 0,
                     ["col"] = start.coord.col,
                     ["row"] = start.coord.row,
-                    ["type"] = start.PointType.ToString().ToLower()
+                    ["type"] = AgentUiPolicy.ToApiMapPointType(start.PointType)
                 });
             }
         }
@@ -591,6 +591,11 @@ public static class StateReader
         if (current.HasValue)
         {
             run["map"] = new { col = current.Value.col, row = current.Value.row };
+        }
+
+        if (rs.Map != null)
+        {
+            run["map_graph"] = MapGraphSerializer.Build(rs.Map, rs.VisitedMapCoords, current);
         }
 
         r["run"] = run;

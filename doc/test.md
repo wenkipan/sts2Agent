@@ -1,110 +1,332 @@
-# STS2 Agent API 测试手册
+# STS2 Agent 手工验证手册
 
-## GET /phase — 读取状态
+本文档用于按当前实现手工验证 `mod/` 暴露的 HTTP API。
 
-```bash
-# 健康检查
-curl localhost:5555/
+如果你只是想快速确认接口是否正常，先做“健康检查”和“基础状态检查”；如果你要联调 Agent，再看后面的战斗、奖励和特殊场景验证。
 
-# 当前阶段 + 完整状态（唯一的 GET 端点）
-# 战斗：phase=combat, turn=player/enemy + hand/enemies/player/potions/relics
-# 非战斗：phase=choose, context=xxx + options + can_skip + run
-curl localhost:5555/phase
+## 前置条件
 
-# 格式化查看
-curl -s localhost:5555/phase | python3 -m json.tool
-```
+- 游戏已经启动
+- `STS2 Agent` mod 已加载
+- 本地 API 已监听 `localhost:5555`
+- 机器上有 `curl`
+- 推荐安装 `jq`，便于阅读 JSON
 
-## POST /action — 执行动作
+下面命令默认从仓库根目录执行。
 
-### 战斗
+## 1. 健康检查
 
 ```bash
-# 出牌（无目标）
-curl -X POST localhost:5555/action -d '{"type":"play_card","card_index":0}'
-
-# 出牌（指定目标）
-curl -X POST localhost:5555/action -d '{"type":"play_card","card_index":0,"target_index":0}'
-
-# 结束回合
-curl -X POST localhost:5555/action -d '{"type":"end_turn"}'
-# end_turn 会等待到下一次可决策状态再返回，而不是先返回 enemy-turn 快照。
-# 预期结果：
-# - phase=combat, turn=player
-# - 或 phase=choose
-# - 或 phase=game_over
-# - 或 phase=main_menu
-
-# 使用药水
-curl -X POST localhost:5555/action -d '{"type":"use_potion","potion_index":0}'
-
-# 使用药水（指定目标）
-curl -X POST localhost:5555/action -d '{"type":"use_potion","potion_index":0,"target_index":0}'
+curl -sS localhost:5555/
 ```
 
-### choose — 统一选择（适用于所有非战斗选择）
+期望：
 
-根据当前 context 自动分发，agent 只需传 index：
+```json
+{"status":"ok"}
+```
+
+如果这里就失败，优先检查：
+
+- 游戏是否在运行
+- Mod 是否已经部署到游戏的 `mods/sts2-agent` 目录
+- 是否有其他进程占用了 `5555`
+
+## 2. 基础状态检查
+
+### 查看当前 phase
 
 ```bash
-# 通用格式
-curl -X POST localhost:5555/action -d '{"type":"choose","index":0}'
-
-# 多选（仅 overlay confirm 类型需要，如升级多张卡）
-curl -X POST localhost:5555/action -d '{"type":"choose","indices":[0,1]}'
+curl -sS localhost:5555/phase | jq '{phase, turn, context}'
 ```
 
-适用的 context 及对应操作：
+期望：
 
-| context | choose 做了什么 |
-|---|---|
-| map | 选路（index 对应 options 中的节点） |
-| treasure (open_chest) | 开宝箱 |
-| treasure (relic) | 选遗物 |
-| event | 选事件选项 |
-| rest_site | 选休息站选项（heal/smith/lift 等） |
-| shop | 购买商品 |
-| reward | 领取奖励 |
-| card_reward | 选卡 |
-| choose_a_card | 选卡（overlay） |
-| choose_a_relic | 选遗物（overlay） |
-| choose_a_bundle | 选卡牌包（overlay） |
-| deck_upgrade / deck_transform / deck_enchant | 选卡+自动确认 |
-| deck_card_select / simple_card_select | 选卡+自动确认 |
+- 主菜单时能看到 `phase=main_menu`
+- 战斗时能看到 `phase=combat`
+- 可交互房间或 overlay 时能看到 `phase=choose`
 
-### choose（不带 index）— 跳过/前进/离开
+### 查看完整状态
 
 ```bash
-# 跳过/关闭/前进（选牌跳过、奖励关闭、商店/休息站/宝箱房离开 等）
-curl -X POST localhost:5555/action -d '{"type":"choose"}'
+curl -sS localhost:5555/phase | jq .
 ```
 
-## 典型流程
+重点检查：
 
-### 战斗结束 → 地图
-1. `GET /phase` → phase=choose, context=reward，含 options（奖励列表）
-2. `POST choose {index:0}` × N → 逐个领取
-3. 如果有选牌：响应的 context=card_reward，含卡牌 options
-4. `POST choose {index:1}` 或 `POST choose`（不带 index） → 选牌或跳过
-5. `POST choose`（不带 index） → 关闭奖励界面
-6. `GET /phase` → phase=choose, context=map，options 显示可选路径
-7. `POST choose {index:0}` → 选路
+- `combat` 时是否有 `player`、`hand`、`enemies`、`potions`、`relics`
+- `choose` 时是否有 `context`、`options`、`can_skip`
+- `choose` 时是否附带 `run`
+- `run.map_graph` 是否存在
 
-### 宝箱房
-1. `GET /phase` → phase=choose, context=treasure, options=[{type:"open_chest"}]
-2. `POST choose {index:0}` → 开箱，返回遗物 options
-3. `POST choose {index:0}` → 选遗物
-4. `POST choose`（不带 index） → 离开
+只看地图图结构：
 
-### 休息站 → Smith
-1. `GET /phase` → phase=choose, context=rest_site，含 options 列表
-2. `POST choose {index:N}` → 选择铁匠
-3. `GET /phase` → phase=choose, context=deck_upgrade，含卡牌 options
-4. `POST choose {index:N}` → 选卡升级（自动确认）
-5. `POST choose`（不带 index） → 离开休息站
+```bash
+curl -sS localhost:5555/phase | jq '.run.map_graph'
+```
 
-### 商店
-1. `GET /phase` → phase=choose, context=shop，含 options 列表
-2. `POST choose {index:N}` → 购买（删卡会打开 deck_card_select overlay）
-3. 若进入 deck_card_select：`POST choose {index:N}` → 选择要删的卡
-4. `POST choose`（不带 index） → 离开商店
+## 3. 基础动作验证
+
+### `play_card`
+
+适合做最简单的单牌冒烟测试：
+
+```bash
+curl -sS -X POST localhost:5555/action \
+  -d '{"type":"play_card","card_index":0}' | jq .
+```
+
+如果牌需要敌方目标：
+
+```bash
+curl -sS -X POST localhost:5555/action \
+  -d '{"type":"play_card","card_index":0,"target_index":0}' | jq .
+```
+
+期望：
+
+- 成功时返回 `ok=true`
+- 返回里带新的 `phase`
+- 如果还是战斗，则应带新的 `hand` / `player` / `enemies`
+
+### `play_cards`
+
+这是更贴近 Agent 实际使用方式的战斗动作：
+
+```bash
+curl -sS -X POST localhost:5555/action \
+  -d '{"type":"play_cards","sequence":[{"card_index":0},{"card_index":1,"target_index":0}]}' | jq .
+```
+
+重点检查：
+
+- 成功时总会有 `played_steps`
+- 如果被中途打断，可能出现 `interrupted_by`
+- 如果部分成功后失败，返回应包含 `partial=true`
+
+### `end_turn`
+
+```bash
+curl -sS -X POST localhost:5555/action \
+  -d '{"type":"end_turn"}' | jq .
+```
+
+期望：
+
+- 不会停在 enemy turn 的半成品快照
+- 返回通常是：
+- `phase=combat` 且 `turn=player`
+- 或 `phase=choose`
+- 或 `phase=game_over`
+- 或 `phase=main_menu`
+
+### `use_potion`
+
+无目标药水：
+
+```bash
+curl -sS -X POST localhost:5555/action \
+  -d '{"type":"use_potion","potion_index":0}' | jq .
+```
+
+敌方目标药水：
+
+```bash
+curl -sS -X POST localhost:5555/action \
+  -d '{"type":"use_potion","potion_index":0,"target_index":0}' | jq .
+```
+
+### `discard_potion`
+
+```bash
+curl -sS -X POST localhost:5555/action \
+  -d '{"type":"discard_potion","potion_index":0}' | jq .
+```
+
+适合验证的时机：
+
+- 奖励页药水栏已满时
+- 想确认战斗外也能正常丢药水时
+
+### `choose`
+
+单选：
+
+```bash
+curl -sS -X POST localhost:5555/action \
+  -d '{"type":"choose","index":0}' | jq .
+```
+
+多选：
+
+```bash
+curl -sS -X POST localhost:5555/action \
+  -d '{"type":"choose","indices":[0,1]}' | jq .
+```
+
+无 index：
+
+```bash
+curl -sS -X POST localhost:5555/action \
+  -d '{"type":"choose"}' | jq .
+```
+
+注意：
+
+- `map` 必须传 `index`
+- `hand_select` 必须传 `index` 或 `indices`
+- 无 index 只适用于可跳过、离开、关闭、推进对白这类上下文
+
+## 4. 高价值场景验证
+
+### 战后奖励 -> 选牌 -> 地图
+
+建议流程：
+
+1. `GET /phase`，确认 `phase=choose` 且 `context=reward`
+2. 对未领取奖励执行 `POST choose {index:N}`
+3. 如果进入 `card_reward`，执行 `POST choose {index:N}` 或 `POST choose {}`
+4. 奖励页结束后执行 `POST choose {}`
+5. 再次 `GET /phase`，确认进入 `context=map`
+
+关注点：
+
+- `reward` 下 `can_skip` 是否为 `true`
+- `card_reward` 是否支持无 index 跳过
+- 回到地图后 `GET /phase` 是否重新带出 `run.map_graph`
+
+### 商店买删卡 -> 进入 `deck_card_select`
+
+建议流程：
+
+1. 进入商店后 `GET /phase`
+2. 找到 `type=card_removal` 的 option
+3. `POST choose {index:N}`
+4. 期望进入 `context=deck_card_select`
+5. `POST choose {index:N}` 选中要删除的牌
+6. `POST choose {}` 离开商店
+
+关注点：
+
+- 购买删卡后是否正确切换 overlay
+- overlay 完成后是否回到商店或后续上下文
+
+### `play_cards` 被 overlay 或 `hand_select` 打断
+
+建议选择一张会触发额外选择的牌，例如升级、弃牌或从其他区域选牌的效果。
+
+验证流程：
+
+1. `GET /phase`，记下当前手牌
+2. 调用 `play_cards`
+3. 如果返回成功但进入 `choose`
+4. 检查是否有：
+- `played_steps`
+- `interrupted_by`
+- 新的 `context`，例如 `hand_select` 或 `simple_card_select`
+5. 再用 `choose` 完成后续选择
+
+这是当前最重要的战斗联调场景之一。
+
+### Ancient event 对白推进
+
+当 `GET /phase` 返回：
+
+- `phase=choose`
+- `context=event`
+- `dialogue_pending=true`
+
+此时验证：
+
+```bash
+curl -sS -X POST localhost:5555/action \
+  -d '{"type":"choose"}' | jq .
+```
+
+期望：
+
+- 对白被推进
+- 直到对白结束或真正的事件按钮出现
+
+### 奖励页药水已满 -> 丢药水 -> 再领奖
+
+建议流程：
+
+1. 在药水槽满时进入奖励页
+2. 点击药水奖励，预期可能返回错误
+3. 调用 `discard_potion`
+4. 再次领取药水奖励
+
+关注点：
+
+- 失败返回应带明确错误信息
+- 丢药水后再次领取应成功
+
+## 5. 关于 `run` 的验证
+
+这是当前很容易踩坑的一点：
+
+- `GET /phase` 的 `choose` 响应会带 `run`
+- `POST /action` 的成功返回当前不会带 `run`
+
+推荐验证：
+
+```bash
+curl -sS localhost:5555/phase | jq 'has("run")'
+curl -sS -X POST localhost:5555/action -d '{"type":"choose","index":0}' | jq 'has("run")'
+```
+
+当前期望通常是：
+
+- 第一条为 `true`
+- 第二条为 `false`
+
+如果动作执行后还需要完整牌组、地图图结构或最新 `run`，请再调用一次 `GET /phase`。
+
+## 6. 可选：记录 trace 日志
+
+如果你想把手工验证过程同时写入 trace log，可以使用仓库里的包装脚本：
+
+查看状态：
+
+```bash
+TRACE_LOG_PATH=./logs/manual-trace.log \
+  ./scripts/logged-curl.sh phase | jq .
+```
+
+执行动作：
+
+```bash
+TRACE_LOG_PATH=./logs/manual-trace.log \
+  ./scripts/logged-curl.sh action '{"type":"choose","index":0}' | jq .
+```
+
+trace 中会记录：
+
+- 请求方法和路径
+- 请求体
+- 返回的原始 JSON
+
+## 7. 导出静态数据
+
+验证 `GET /dump/{type}` 是否工作：
+
+```bash
+curl -sS localhost:5555/dump/cards | head
+curl -sS localhost:5555/dump/relics | head
+curl -sS localhost:5555/dump/potions | head
+curl -sS localhost:5555/dump/powers | head
+```
+
+或直接：
+
+```bash
+./scripts/dump-gamedata.sh
+```
+
+期望：
+
+- 能成功写出 `knowledge/cards.txt`
+- 能成功写出 `knowledge/relics.txt`
+- 能成功写出 `knowledge/potions.txt`
+- 能成功写出 `knowledge/powers.txt`

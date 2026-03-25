@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Threading.Tasks;
 using Godot;
 using MegaCrit.Sts2.Core.AutoSlay.Helpers;
@@ -137,29 +138,32 @@ public static class ActionRouter
         if (!root.TryGetProperty("sequence", out var seqProp) || seqProp.ValueKind != JsonValueKind.Array)
             return Error("Missing 'sequence' array");
 
+        int played = 0;
+        string? interruptedBy = null;
+        string Fail(string msg) => ErrorWithContext(msg, played);
+
         var cm = CombatManager.Instance;
         if (!cm.IsInProgress || !cm.IsPlayPhase)
-            return Error("Not in play phase");
+            return Fail("Not in play phase");
 
         var cs = cm.DebugOnlyGetState()!;
         var player = LocalContext.GetMe(cs);
-        if (player?.PlayerCombatState == null) return Error("Player not found");
+        if (player?.PlayerCombatState == null) return Fail("Player not found");
 
         // Snapshot initial hand/enemies — agent indices always refer to these
         var initialHand = player.PlayerCombatState.Hand.Cards.ToList();
         var initialEnemies = cs.HittableEnemies.ToList();
 
-        int played = 0;
         foreach (var step in seqProp.EnumerateArray())
         {
             if (!cm.IsInProgress || !cm.IsPlayPhase) break;
 
             if (!step.TryGetProperty("card_index", out var ciProp))
-                return Error($"Step {played}: missing 'card_index'");
+                return Fail($"Step {played}: missing 'card_index'");
             int cardIndex = ciProp.GetInt32();
 
             if (cardIndex < 0 || cardIndex >= initialHand.Count)
-                return Error($"Step {played}: card_index {cardIndex} out of range (initial hand: {initialHand.Count})");
+                return Fail($"Step {played}: card_index {cardIndex} out of range (initial hand: {initialHand.Count})");
 
             var card = initialHand[cardIndex];
 
@@ -170,19 +174,19 @@ public static class ActionRouter
 
             var currentHand = player.PlayerCombatState.Hand.Cards;
             if (!currentHand.Contains(card))
-                return Error($"Step {played}: card '{card.Id}' (initial index {cardIndex}) no longer in hand");
+                return Fail($"Step {played}: card '{card.Id}' (initial index {cardIndex}) no longer in hand");
 
             if (!card.CanPlay())
-                return Error($"Step {played}: card '{card.Id}' cannot be played");
+                return Fail($"Step {played}: card '{card.Id}' cannot be played");
 
             Creature? target = null;
             if (card.TargetType == TargetType.AnyEnemy)
             {
                 if (!step.TryGetProperty("target_index", out var tiProp))
-                    return Error($"Step {played}: card requires 'target_index'");
+                    return Fail($"Step {played}: card requires 'target_index'");
                 int ti = tiProp.GetInt32();
                 if (ti < 0 || ti >= initialEnemies.Count)
-                    return Error($"Step {played}: target_index {ti} out of range (initial enemies: {initialEnemies.Count})");
+                    return Fail($"Step {played}: target_index {ti} out of range (initial enemies: {initialEnemies.Count})");
 
                 target = initialEnemies[ti];
 
@@ -191,13 +195,13 @@ public static class ActionRouter
                 if (!currentEnemies.Contains(target))
                 {
                     var targetId = target.Monster != null ? target.Monster.Id.ToString() : "UNKNOWN";
-                    return Error($"Step {played}: target '{targetId}' (initial index {ti}) no longer targetable");
+                    return Fail($"Step {played}: target '{targetId}' (initial index {ti}) no longer targetable");
                 }
             }
 
             Log.Info($"[Agent] PlayCards[{played}]: {card.Id} (initial idx {cardIndex}) target={target?.Monster?.Id}");
             if (!card.TryManualPlay(target))
-                return Error($"Step {played}: card '{card.Id}' TryManualPlay failed");
+                return Fail($"Step {played}: card '{card.Id}' TryManualPlay failed");
 
             // Wait for card to leave hand
             for (int i = 0; i < 100; i++)
@@ -218,16 +222,18 @@ public static class ActionRouter
                                    && playerHand.CurrentMode != NPlayerHand.Mode.None)
             {
                 Log.Info($"[Agent] PlayCards interrupted: hand in {playerHand.CurrentMode} mode after step {played}");
+                interruptedBy = $"hand_mode:{playerHand.CurrentMode.ToString().ToLowerInvariant()}";
                 break;
             }
             if (NOverlayStack.Instance?.ScreenCount > 0)
             {
                 Log.Info($"[Agent] PlayCards interrupted: overlay appeared after step {played}");
+                interruptedBy = "overlay";
                 break;
             }
         }
 
-        return Ok();
+        return AddPlayCardsSuccessMetadata(Ok(), played, interruptedBy);
     }
 
     private static async Task<string> EndTurn()
@@ -538,8 +544,14 @@ public static class ActionRouter
         await UiHelper.Click(buttons[index]);
         await WaitUntil(() =>
         {
+            var (phase, context) = StateReader.DetectPhasePublic();
             var proceed = nrun.RestSiteRoom?.ProceedButton;
-            return proceed != null && proceed.Visible && proceed.IsEnabled;
+            return AgentUiPolicy.RestChoiceResolved(
+                phase,
+                context,
+                proceed?.Visible ?? false,
+                proceed?.IsEnabled ?? false
+            );
         }, 3000);
         return Ok();
     }
@@ -870,6 +882,9 @@ public static class ActionRouter
             await Task.Delay(100);
         }
 
+        if (AgentUiPolicy.OverlaySelectionCompleted(IsOverlayStillOpen(node)))
+            return Ok();
+
         var singlePreview = node is Control c1 ? c1.GetNodeOrNull<Control>("%UpgradeSinglePreviewContainer") : null;
         var multiPreview = node is Control c2 ? c2.GetNodeOrNull<Control>("%UpgradeMultiPreviewContainer") : null;
         var genericPreview = node is Control c3 ? c3.GetNodeOrNull<Control>("%PreviewContainer") : null;
@@ -1045,39 +1060,62 @@ public static class ActionRouter
             return;
         }
 
-        if (context == "rest_site")
+        switch (AgentUiPolicy.GetInteractableWaitKind(context))
         {
-            await WaitUntil(() =>
-            {
-                var room = NRun.Instance?.RestSiteRoom;
-                return room != null && UiHelper.FindAll<NRestSiteButton>(room).Count > 0;
-            });
-            return;
-        }
-
-        if (context == "event")
-        {
-            await WaitUntil(() =>
-            {
-                var er = NRun.Instance?.EventRoom;
-                if (er == null) return false;
-                if (UiHelper.FindAll<NEventOptionButton>(er).Count > 0) return true;
-                if (er.Layout is NAncientEventLayout ael)
+            case InteractableWaitKind.RestSite:
+                await WaitUntil(() =>
                 {
-                    var hb = ((Node)ael).GetNodeOrNull<NClickableControl>("%DialogueHitbox");
-                    if (hb is Control c && c.Visible && hb.IsEnabled) return true;
-                }
-                return false;
-            });
-            return;
-        }
-
-        if (context == "shop")
-        {
-            await WaitUntil(() =>
-                NRun.Instance?.MerchantRoom?.Inventory?.GetAllSlots()?.Any() == true);
+                    var room = NRun.Instance?.RestSiteRoom;
+                    return room != null && UiHelper.FindAll<NRestSiteButton>(room).Count > 0;
+                });
+                return;
+            case InteractableWaitKind.Event:
+                await WaitUntil(() =>
+                {
+                    var er = NRun.Instance?.EventRoom;
+                    if (er == null) return false;
+                    if (UiHelper.FindAll<NEventOptionButton>(er).Count > 0) return true;
+                    if (er.Layout is NAncientEventLayout ael)
+                    {
+                        var hb = ((Node)ael).GetNodeOrNull<NClickableControl>("%DialogueHitbox");
+                        if (hb is Control c && c.Visible && hb.IsEnabled) return true;
+                    }
+                    return false;
+                });
+                return;
+            case InteractableWaitKind.Shop:
+                await WaitUntil(() =>
+                    NRun.Instance?.MerchantRoom?.Inventory?.GetAllSlots()?.Any() == true);
+                return;
+            case InteractableWaitKind.Treasure:
+                await WaitUntil(() =>
+                {
+                    var room = NRun.Instance?.TreasureRoom;
+                    if (room == null) return false;
+                    if (room.ProceedButton?.Visible == true) return true;
+                    if (UiHelper.FindFirst<NClickableControl>(room) != null) return true;
+                    return UiHelper.FindAll<NTreasureRoomRelicHolder>(room).Any(h => h.IsVisibleInTree());
+                });
+                return;
+            case InteractableWaitKind.Overlay:
+                await WaitUntil(() =>
+                {
+                    var screen = NOverlayStack.Instance?.Peek();
+                    if (screen == null) return false;
+                    var node = (Node)screen;
+                    return UiHelper.FindAll<NGridCardHolder>(node).Count > 0
+                        || UiHelper.FindAll<NCardHolder>(node).Count > 0
+                        || UiHelper.FindAll<NConfirmButton>(node).Count > 0
+                        || UiHelper.FindFirst<NBackButton>(node) != null;
+                });
+                return;
         }
     }
+
+    private static bool IsOverlayStillOpen(Node? node) =>
+        node is Control control
+        && GodotObject.IsInstanceValid(node)
+        && control.IsVisibleInTree();
 
     // ── Helpers ─────────────────────────────────────────────
 
@@ -1094,6 +1132,29 @@ public static class ActionRouter
         }
     }
 
+    internal static string AddPlayCardsSuccessMetadata(string baseJson, int playedSteps, string? interruptedBy)
+    {
+        try
+        {
+            var result = JsonNode.Parse(baseJson)?.AsObject() ?? new JsonObject();
+            result["played_steps"] = playedSteps;
+            if (!string.IsNullOrWhiteSpace(interruptedBy))
+                result["interrupted_by"] = interruptedBy;
+            return result.ToJsonString(JsonOpts);
+        }
+        catch
+        {
+            var result = new JsonObject
+            {
+                ["ok"] = true,
+                ["played_steps"] = playedSteps
+            };
+            if (!string.IsNullOrWhiteSpace(interruptedBy))
+                result["interrupted_by"] = interruptedBy;
+            return result.ToJsonString(JsonOpts);
+        }
+    }
+
     private static async Task<string> OkAfterPhaseChange(string oldPhase, string? oldContext, int timeoutMs = 3000)
     {
         for (int i = 0; i < timeoutMs / 50; i++)
@@ -1101,10 +1162,14 @@ public static class ActionRouter
             await Task.Delay(50);
             try
             {
-                var (phase, context) = StateReader.DetectPhasePublic();
-                if (phase != oldPhase || context != oldContext)
+                var snapshot = ReadDecisionStateSnapshot();
+                if (snapshot.Phase != oldPhase || snapshot.Context != oldContext)
                 {
-                    await WaitUntilInteractable(phase, context);
+                    var remainingMs = Math.Max(250, timeoutMs - ((i + 1) * 50));
+                    if (DecisionState.WaitKindAfterPhaseChange(snapshot) == PhaseTransitionWaitKind.DecisionReady)
+                        await WaitForDecisionState(remainingMs);
+                    else
+                        await WaitUntilInteractable(snapshot.Phase, snapshot.Context);
                     return Ok();
                 }
             }
@@ -1121,6 +1186,35 @@ public static class ActionRouter
         Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
         WriteIndented = false
     };
+
+    private static string ErrorWithContext(string msg, int playedSteps)
+    {
+        try
+        {
+            var result = new JsonObject();
+            var ctx = StateReader.ReadContext();
+            foreach (var kv in ctx)
+            {
+                result[kv.Key] = JsonSerializer.SerializeToNode(kv.Value, JsonOpts);
+            }
+
+            result["ok"] = false;
+            result["error"] = msg;
+
+            if (playedSteps > 0)
+            {
+                result["partial"] = true;
+                result["played_steps"] = playedSteps;
+                result["failed_step"] = playedSteps;
+            }
+
+            return result.ToJsonString(JsonOpts);
+        }
+        catch
+        {
+            return Error(msg);
+        }
+    }
 
     private static string Error(string msg)
     {

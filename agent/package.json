@@ -3,7 +3,9 @@
   "version": "0.1.0",
   "type": "module",
   "scripts": {
-    "start": "tsx src/main.ts"
+    "start": "tsx src/main.ts",
+    "fake-tool": "tsx src/fake-tool-call.ts",
+    "logged-curl": "tsx src/logged-curl.ts"
   },
   "dependencies": {
     "@anthropic-ai/claude-agent-sdk": "^0.2",

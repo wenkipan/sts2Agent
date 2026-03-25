@@ -12,7 +12,7 @@ import { RuntimeLib } from "./runtime-lib.js";
 
 // ── HTTP helpers ────────────────────────────────────────
 
-async function api(
+export async function callGameApi(
   base: string,
   method: "GET" | "POST",
   path: string,
@@ -38,23 +38,160 @@ function text(s: string) {
   return { content: [{ type: "text" as const, text: s }] };
 }
 
-function relicId(r: any): string {
-  if (typeof r === "string") return r;
-  if (r && typeof r === "object") {
-    if (typeof r.id === "string") return r.id;
-    if (r.id != null) return String(r.id);
+function formatCoord(coord: { col: number; row: number } | undefined): string {
+  if (!coord) return "(?,?)";
+  return `(${coord.col},${coord.row})`;
+}
+
+function entityId(entity: any): string {
+  if (typeof entity === "string") return entity;
+  if (entity && typeof entity === "object") {
+    if (typeof entity.id === "string") return entity.id;
+    if (entity.id != null) return String(entity.id);
   }
-  return String(r);
+  return String(entity);
+}
+
+const DISPLAY_PREFIXES = [
+  "CARD.",
+  "POWER.",
+  "POTION.",
+  "RELIC.",
+];
+
+function displayId(entity: any): string {
+  const id = entityId(entity);
+  for (const prefix of DISPLAY_PREFIXES) {
+    if (id.startsWith(prefix)) return id.slice(prefix.length);
+  }
+  return id;
+}
+
+function compactText(value: unknown): string {
+  return String(value).replace(/\s+/g, " ").trim();
+}
+
+function formatPowerLabel(power: any): string {
+  const id = displayId(power);
+  return power?.amount != null ? `${id}(${power.amount})` : id;
+}
+
+function formatPowerDesc(power: any, ownerName?: string, isPlayer = false): string {
+  if (!power?.desc) return "";
+
+  let desc = compactText(power.desc);
+  if (!desc) return "";
+
+  desc = desc.replace(/\{OnPlayer:([^|{}]+)\|\{OwnerName\}的\}/g, (_, playerText: string) =>
+    isPlayer ? playerText : ownerName ? `${ownerName}的` : playerText,
+  );
+  if (power.amount != null) desc = desc.replaceAll("{Amount}", String(power.amount));
+  if (ownerName) desc = desc.replaceAll("{OwnerName}", ownerName);
+
+  return compactText(desc);
+}
+
+function formatPowerSummary(power: any, ownerName?: string, isPlayer = false): string {
+  const label = formatPowerLabel(power);
+  const desc = formatPowerDesc(power, ownerName, isPlayer);
+  return desc ? `${label} — ${desc}` : label;
 }
 
 function formatRelics(relics: any[] | undefined): string {
   if (!relics?.length) return "";
-  return relics.map(relicId).join(", ");
+  return relics.map(displayId).join(", ");
+}
+
+function formatDeckSummary(deck: any[] | undefined): string {
+  if (!deck?.length) return "";
+
+  const ordered: Array<{ id: string; count: number }> = [];
+  const byId = new Map<string, { id: string; count: number }>();
+
+  for (const card of deck) {
+    const id = entityId(card);
+    const existing = byId.get(id);
+    if (existing) {
+      existing.count += 1;
+      continue;
+    }
+    const entry = { id, count: 1 };
+    byId.set(id, entry);
+    ordered.push(entry);
+  }
+
+  return ordered
+    .map((entry) => {
+      const label = displayId(entry.id);
+      return entry.count > 1 ? `${label} x${entry.count}` : label;
+    })
+    .join(", ");
+}
+
+function shouldShowDeckSummary(context: string | undefined): boolean {
+  return new Set([
+    "card_reward",
+    "shop",
+    "rest_site",
+    "deck_upgrade",
+    "deck_transform",
+    "deck_enchant",
+    "deck_card_select",
+  ]).has(context ?? "");
+}
+
+export function formatMapGraph(data: any): string {
+  const graph = data?.run?.map_graph;
+  if (!graph) return "MAP GRAPH unavailable in current state.";
+
+  const lines: string[] = [];
+  const nodes = Array.isArray(graph.nodes) ? [...graph.nodes] : [];
+  nodes.sort((a, b) => (a.row - b.row) || (a.col - b.col));
+
+  const currentNode = nodes.find((node) => node.current)
+    ?? (graph.current
+      ? nodes.find((node) => node.col === graph.current.col && node.row === graph.current.row)
+      : undefined);
+  const travelable = nodes.filter((node) => node.travelable);
+
+  lines.push("=== MAP GRAPH ===");
+  if (data?.run?.act || graph.width != null || graph.height != null) {
+    lines.push(`Act: ${data?.run?.act ?? "UNKNOWN"} | Size: ${graph.width ?? "?"}x${graph.height ?? "?"}`);
+  }
+  if (currentNode) lines.push(`Current: ${formatCoord(currentNode)} ${currentNode.type}`);
+  else if (graph.current) lines.push(`Current: ${formatCoord(graph.current)}`);
+  if (graph.start) lines.push(`Start: ${formatCoord(graph.start)} ${graph.start.type}`);
+  if (Array.isArray(graph.start_coords) && graph.start_coords.length) {
+    lines.push(`Entry points: ${graph.start_coords.map(formatCoord).join(", ")}`);
+  }
+  if (graph.boss) lines.push(`Boss: ${formatCoord(graph.boss)} ${graph.boss.type}`);
+  if (graph.second_boss) lines.push(`Second boss: ${formatCoord(graph.second_boss)} ${graph.second_boss.type}`);
+  if (travelable.length) {
+    lines.push(`Reachable now: ${travelable.map((node) => `${formatCoord(node)} ${node.type}`).join(", ")}`);
+  }
+
+  if (nodes.length) {
+    lines.push("");
+    lines.push("NODES:");
+    for (const node of nodes) {
+      const parts = [`${formatCoord(node)} ${node.type}`];
+      const flags: string[] = [];
+      if (node.current) flags.push("current");
+      if (node.visited) flags.push("visited");
+      if (node.travelable) flags.push("travelable");
+      if (flags.length) parts.push(`[${flags.join(", ")}]`);
+      const children = Array.isArray(node.children) ? node.children : [];
+      if (children.length) parts.push(`-> ${children.map(formatCoord).join(", ")}`);
+      lines.push(`  ${parts.join(" ")}`);
+    }
+  }
+
+  return lines.join("\n");
 }
 
 // ── Formatters ──────────────────────────────────────────
 
-function formatState(data: any, omitCombatFields: readonly string[] = []): string {
+export function formatState(data: any, omitCombatFields: readonly string[] = []): string {
   if (!data || typeof data !== "object") return JSON.stringify(data);
 
   const phase = data.phase;
@@ -93,10 +230,7 @@ function omitFieldsDeep<T>(data: T, fields: readonly string[]): T {
 function formatCombat(d: any, omitFields: readonly string[] = []): string {
   const omit = new Set(omitFields);
   const lines: string[] = [];
-  lines.push(
-    `=== COMBAT R${d.round} | ${d.turn === "player" ? "YOUR TURN" : "ENEMY TURN"} ===`,
-  );
-  if (!omit.has("detail") && d.detail) lines.push(`Encounter: ${d.detail}`);
+  lines.push(`=== COMBAT R${d.round} ===`);
 
   // Player
   const p = d.player;
@@ -106,7 +240,7 @@ function formatCombat(d: any, omitFields: readonly string[] = []): string {
     lines.push(pLine);
     if (p.powers?.length)
       lines.push(
-        `Powers: ${p.powers.map((pw: any) => `${pw.id}(${pw.amount})`).join(", ")}`,
+        `Powers: ${p.powers.map((pw: any) => formatPowerSummary(pw, undefined, true)).join(", ")}`,
       );
   }
 
@@ -121,7 +255,7 @@ function formatCombat(d: any, omitFields: readonly string[] = []): string {
       const up = c.upgrade_level ? `+${c.upgrade_level}` : "";
       const kw = c.keywords?.length ? ` [${c.keywords.join(",")}]` : "";
       lines.push(
-        `  [${c.index}] ${c.id}${up} (${cost}) ${c.type}${target}${kw}${playable}`,
+        `  [${c.index}] ${displayId(c)}${up} (${cost}) ${c.type}${target}${kw}${playable}`,
       );
     }
   }
@@ -150,7 +284,7 @@ function formatCombat(d: any, omitFields: readonly string[] = []): string {
       }
 
       if (e.powers?.length)
-        eLine += ` | ${e.powers.map((pw: any) => `${pw.id}(${pw.amount})`).join(",")}`;
+        eLine += ` | ${e.powers.map((pw: any) => formatPowerSummary(pw, e.name)).join(", ")}`;
       if (e.is_stunned) eLine += " [STUNNED]";
       lines.push(eLine);
     }
@@ -165,7 +299,7 @@ function formatCombat(d: any, omitFields: readonly string[] = []): string {
   // Potions
   if (!omit.has("potions") && d.potions) {
     const pots = d.potions
-      .map((p: any, i: number) => (p ? `[${p.index}]${p.id}` : `[${i}]empty`))
+      .map((p: any, i: number) => (p ? `[${p.index}]${displayId(p)}` : `[${i}]empty`))
       .join(" ");
     lines.push(`Potions: ${pots}`);
   }
@@ -183,7 +317,7 @@ function formatChoose(d: any): string {
   lines.push(`=== CHOOSE: ${d.context} ===`);
 
   // Hand selection — show prompt and combat context
-  if (d.context === "hand_select") {
+  if (["hand_select", "simple_card_select", "choose_a_card"].includes(d.context)) {
     if (d.prompt) lines.push(`Prompt: ${d.prompt}`);
     if (d.select_mode) lines.push(`Mode: ${d.select_mode}`);
     if (d.min_select != null || d.max_select != null)
@@ -207,19 +341,24 @@ function formatChoose(d: any): string {
       // Shop items (have cost + affordable)
       else if (o.cost != null && o.affordable != null) {
         const cost = o.cost === -1 ? "X" : o.cost;
-        parts.push(`${o.id} (${cost}g) ${o.type}`);
+        if (o.id) parts.push(`${displayId(o)} (${cost}g) ${o.type}`);
+        else parts.push(`${o.type ?? "unknown"} (${cost}g)`);
         if (o.on_sale) parts.push("[SALE]");
         if (o.affordable === false) parts.push("[can't afford]");
       }
       // Reward
       else if (o.type === "gold") parts.push(`gold +${o.amount}${o.claimed ? " [claimed]" : ""}`);
-      else if (o.type === "potion") parts.push(`${o.id}${o.claimed ? " [claimed]" : ""}`);
+      else if (o.type === "potion") parts.push(`${displayId(o)}${o.claimed ? " [claimed]" : ""}`);
       else if (o.type === "card_reward") parts.push(`card_reward${o.claimed ? " [claimed]" : ""}`);
-      else if (o.type === "relic") parts.push(`${o.id} (${o.rarity})`);
+      else if (o.type === "relic") {
+        const label = o.id ? displayId(o) : "relic reward";
+        const rarity = o.rarity ? ` (${o.rarity})` : "";
+        parts.push(`${label}${rarity}${o.claimed ? " [claimed]" : ""}`);
+      }
       // Card (fallback for overlay selects etc.)
       else if (o.id && o.cost != null) {
         const cost = o.cost === -1 ? "X" : o.cost;
-        parts.push(`${o.id} (${cost}) ${o.type}`);
+        parts.push(`${displayId(o)} (${cost}) ${o.type}`);
       }
       // Event
       else if (o.text) {
@@ -240,7 +379,7 @@ function formatChoose(d: any): string {
   }
 
   // Hand select — also show combat context (player HP, enemies, etc.)
-  if (d.context === "hand_select" && d.player) {
+  if (d.in_combat && d.player) {
     lines.push("");
     lines.push("--- Combat Context ---");
     const p = d.player;
@@ -271,13 +410,15 @@ function formatChoose(d: any): string {
     lines.push(`--- Run: ${r.character} ${r.act} ---`);
     lines.push(`HP ${r.hp} | Gold ${r.gold}`);
     if (r.map) lines.push(`Map: (${r.map.col},${r.map.row})`);
-    if (r.deck?.length) lines.push(`Deck (${r.deck.length}): ${r.deck.join(", ")}`);
+    if (r.deck?.length && shouldShowDeckSummary(d.context)) {
+      lines.push(`Deck Summary (${r.deck.length}): ${formatDeckSummary(r.deck)}`);
+    }
     if (r.relics?.length) lines.push(`Relics: ${formatRelics(r.relics)}`);
     if (r.potions) {
       const filled = r.potions.filter((p: any) => p != null).length;
       const max = r.potion_max_slots ?? r.potions.length;
       const pots = r.potions
-        .map((p: any, i: number) => (p ? `[${p.index}]${p.id}` : null))
+        .map((p: any, i: number) => (p ? `[${p.index}]${displayId(p)}` : null))
         .filter(Boolean)
         .join(" ");
       lines.push(`Potions (${filled}/${max}): ${pots || "empty"}`);
@@ -287,17 +428,37 @@ function formatChoose(d: any): string {
   return lines.join("\n");
 }
 
-function formatActionResult(data: any, omitFields: readonly string[] = []): string {
+export function formatActionResult(data: any, omitFields: readonly string[] = []): string {
   const clean = omitFieldsDeep(data, omitFields);
 
   if (!clean || typeof clean !== "object") return String(clean);
-  if (clean.ok === false) return `ERROR: ${clean.error}`;
+  if (clean.ok === false) {
+    const header = `ERROR: ${clean.error}`;
+    const hasState = typeof clean.phase === "string";
+    if (!hasState) return header;
+
+    if (clean.partial === true) {
+      const playedSteps = clean.played_steps ?? "?";
+      const failedStep = clean.failed_step ?? "?";
+      return `${header}\nPARTIAL: played ${playedSteps} step(s), failed at step ${failedStep}\n${formatState(clean, omitFields)}`;
+    }
+
+    return `${header}\n${formatState(clean, omitFields)}`;
+  }
 
   // Action succeeded — format the resulting state
-  return "OK\n" + formatState(clean, omitFields);
+  let header = "OK";
+  if (typeof clean.played_steps === "number") {
+    header += `\nPLAY_CARDS: played ${clean.played_steps} step(s)`;
+    if (typeof clean.interrupted_by === "string" && clean.interrupted_by.length > 0) {
+      header += ` | interrupted by ${clean.interrupted_by}`;
+    }
+  }
+  return `${header}\n${formatState(clean, omitFields)}`;
 }
 
 export const __test__ = {
+  formatMapGraph,
   formatState,
   formatActionResult,
 };
@@ -311,7 +472,7 @@ export function createGameTools(
 ) {
   /** 调用 API 并自动 ingest 响应到运行时知识库 */
   const gameApi = async (method: "GET" | "POST", path: string, body?: unknown) => {
-    const data = await api(apiBase, method, path, body);
+    const data = await callGameApi(apiBase, method, path, body);
     runtimeLib?.ingest(data);
     return data;
   };
@@ -347,6 +508,26 @@ export function createGameTools(
           }
 
           return text(result);
+        },
+        { annotations: { readOnly: true } },
+      ),
+
+      tool(
+        "map_graph",
+        `获取当前 run 的完整地图图结构，专门用于路线规划。
+
+何时调用：
+- 进入地图选择前后，需要看整张图时
+- 战斗后回到地图，需要权衡后续多层路径时
+- 休息站、商店、精英分叉前，需要重新评估路线时
+
+说明：
+- 不改变当前可点击选项；真正能走的下一步仍以 choose/map 的 options 为准
+- 返回 full graph，包括所有已知节点、连线、当前坐标、起点、Boss、当前可达节点`,
+        {},
+        async () => {
+          const data = await gameApi("GET", "/phase");
+          return text(formatMapGraph(data));
         },
         { annotations: { readOnly: true } },
       ),
@@ -391,7 +572,7 @@ export function createGameTools(
 注意查看手牌 can_play 和 cost，结合当前 energy 规划。注意 powers（buff/debuff）对伤害计算的影响。
 
 ⚠️ 交互卡中断：部分卡牌打出后需要额外选择（如 Armaments 选一张手牌升级、Prepared 选牌弃置等）。
-当序列中某张牌触发这类选择时，后续卡牌不会继续打出，返回值变为 phase=choose context=hand_select。
+当序列中某张牌触发这类选择时，后续卡牌不会继续打出，返回值会进入对应的 choose 选择上下文（如 hand_select、simple_card_select、choose_a_card）。
 此时需用 choose 工具完成选择，之后再继续出牌。`,
         {
           sequence: z
@@ -411,7 +592,7 @@ export function createGameTools(
             type: "play_cards",
             sequence,
           });
-          return text(formatActionResult(data, ["detail", "relics", "potions"]));
+          return text(formatActionResult(data, ["detail", "relics"]));
         },
       ),
 

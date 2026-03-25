@@ -8,6 +8,12 @@ internal readonly record struct DecisionStateSnapshot(
     string? Context
 );
 
+internal enum PhaseTransitionWaitKind
+{
+    Interactable,
+    DecisionReady
+}
+
 internal static class DecisionState
 {
     internal static bool IsDecisionReady(DecisionStateSnapshot snapshot) =>
@@ -17,4 +23,9 @@ internal static class DecisionState
             "choose" or "game_over" or "main_menu" => true,
             _ => false,
         };
+
+    internal static PhaseTransitionWaitKind WaitKindAfterPhaseChange(DecisionStateSnapshot snapshot) =>
+        snapshot.Phase == "combat"
+            ? PhaseTransitionWaitKind.DecisionReady
+            : PhaseTransitionWaitKind.Interactable;
 }

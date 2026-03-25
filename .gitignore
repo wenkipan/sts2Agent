@@ -9,3 +9,5 @@ mod/obj/
 mod/tests/**/bin/
 mod/tests/**/obj/
 mode
+doc/
+docs
