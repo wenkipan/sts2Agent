@@ -292,6 +292,8 @@
 | `use_potion` | 使用药水 |
 | `discard_potion` | 丢弃药水 |
 | `choose` | 处理地图、房间、奖励、overlay、战斗中选牌等选择 |
+| `return_to_main_menu` | 返回主界面（不保存），用于撤销错误操作 |
+| `continue_run` | 从主界面加载存档继续游戏，恢复到最近一次自动存档 |
 
 ### `play_card`
 
@@ -417,6 +419,53 @@ Ancient event 的特殊情况：
 
 - 当 `GET /phase` 返回 `context=event` 且 `dialogue_pending=true` 时
 - `{"type":"choose"}` 会推进对白，而不是直接选择事件按钮
+
+### `return_to_main_menu`
+
+```json
+{"type":"return_to_main_menu"}
+```
+
+行为：
+
+- 从任意 phase（combat / choose / game_over）直接返回主界面
+- **不会触发存档**，游戏只做 cleanup（停止音乐、卸载场景、清理状态）
+- 已有的自动存档（战斗胜利后、事件完成后等时机）不受影响
+- 返回 `{"ok":true,"phase":"main_menu"}`
+- 已在主界面时返回错误
+
+用途：配合 `continue_run` 实现"回档"——退出当前状态（不落盘），再从最近一次自动存档恢复。
+
+### `continue_run`
+
+```json
+{"type":"continue_run"}
+```
+
+行为：
+
+- 只能在 `phase=main_menu` 时调用
+- 加载最近一次的 run 存档（与游戏内 Continue 按钮行为一致）
+- 包含完整的场景过渡（fade out/in、资源加载、地图恢复）
+- 等待游戏进入可决策状态后返回（最长 15 秒）
+- 无存档时返回错误
+
+典型回档流程：
+
+```
+POST /action {"type":"return_to_main_menu"}   → 退出（不存档）
+POST /action {"type":"continue_run"}           → 恢复到上次存档点
+```
+
+游戏自动存档时机与回档效果：
+
+| 存档触发点 | 回档恢复到 |
+|---|---|
+| 进入新房间时 | 该房间从头开始（战斗重打 / 事件重来） |
+| 战斗胜利后（含房间快照） | 跳过战斗，直接进入奖励阶段（可重选卡牌） |
+| 事件全部选完后 | 跳过事件，直接前进（无法撤销事件选择） |
+
+因此：战斗中途退出→重打整场；奖励/选牌阶段退出→回到奖励重选；事件中途退出→回到事件开头重选。
 
 ## 动作返回格式
 

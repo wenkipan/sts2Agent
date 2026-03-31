@@ -655,6 +655,45 @@ export function createGameTools(
         },
       ),
 
+      tool(
+        "return_to_main_menu",
+        `退出到主界面（不存档），与 continue_run 配对实现回档。
+
+配对用法：return_to_main_menu → continue_run = 撤销到最近存档点。
+
+游戏自动存档时机与回档效果：
+- 进入新房间时存档 → 战斗中途回档会重打整场战斗
+- 战斗胜利后存档（含房间快照）→ 奖励/选牌阶段回档会回到奖励阶段重新选
+- 事件选完后存档 → 事件中途回档会回到事件开头重选
+
+何时使用：
+- 出牌严重失误导致大量 HP 损失时
+- 选牌/遗物选错时（奖励阶段回档可重选）
+- 事件选了明显亏损选项时（中途回档可重选）
+- 不要在结果尚可接受时使用——回档有时间成本`,
+        {},
+        async () => {
+          const data = await gameApi("POST", "/action", {
+            type: "return_to_main_menu",
+          });
+          return text(formatActionResult(data));
+        },
+      ),
+
+      tool(
+        "continue_run",
+        `从主界面加载存档继续游戏。仅在 return_to_main_menu 之后使用。
+
+返回值包含恢复后的完整状态，可直接据此继续决策。`,
+        {},
+        async () => {
+          const data = await gameApi("POST", "/action", {
+            type: "continue_run",
+          });
+          return text(formatActionResult(data));
+        },
+      ),
+
     ],
   });
 }

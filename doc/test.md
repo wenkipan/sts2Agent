@@ -283,7 +283,74 @@ curl -sS -X POST localhost:5555/action -d '{"type":"choose","index":0}' | jq 'ha
 
 如果动作执行后还需要完整牌组、地图图结构或最新 `run`，请再调用一次 `GET /phase`。
 
-## 6. 可选：记录 trace 日志
+## 6. 回档功能验证（return_to_main_menu + continue_run）
+
+这两个动作配合使用，允许 agent 在做出错误决策后"回档"到最近一次自动存档点。
+
+### 基础流程
+
+先确认当前在游戏中（非主界面）：
+
+```bash
+curl -sS localhost:5555/phase | jq '.phase'
+# 期望: "combat" 或 "choose"
+```
+
+退出到主界面（不存档）：
+
+```bash
+curl -sS -X POST localhost:5555/action \
+  -d '{"type":"return_to_main_menu"}' | jq .
+# 期望: {"ok":true,"phase":"main_menu"}
+```
+
+确认到了主界面：
+
+```bash
+curl -sS localhost:5555/phase | jq '.phase'
+# 期望: "main_menu"
+```
+
+从存档恢复：
+
+```bash
+curl -sS -X POST localhost:5555/action \
+  -d '{"type":"continue_run"}' | jq .
+# 期望: {"ok":true,"phase":"choose","context":"map",...} 或类似的可决策状态
+```
+
+### 验证回档效果
+
+在战斗或事件中做出操作后，不等自动存档就退出：
+
+```bash
+# 1. 在战斗中打牌
+curl -sS -X POST localhost:5555/action -d '{"type":"play_card","card_index":0}'
+# 2. 立刻退出
+curl -sS -X POST localhost:5555/action -d '{"type":"return_to_main_menu"}'
+# 3. 恢复——应该回到进入战斗前
+curl -sS -X POST localhost:5555/action -d '{"type":"continue_run"}' | jq '.phase'
+```
+
+### 错误情况
+
+已在主界面时调用 return_to_main_menu：
+
+```bash
+curl -sS -X POST localhost:5555/action \
+  -d '{"type":"return_to_main_menu"}' | jq .
+# 期望: {"ok":false,"error":"Already at main menu"}
+```
+
+不在主界面时调用 continue_run：
+
+```bash
+curl -sS -X POST localhost:5555/action \
+  -d '{"type":"continue_run"}' | jq .
+# 期望: {"ok":false,"error":"Not at main menu (current phase: combat)"}
+```
+
+## 7. 可选：记录 trace 日志
 
 如果你想把手工验证过程同时写入 trace log，可以使用仓库里的包装脚本：
 
@@ -307,7 +374,7 @@ trace 中会记录：
 - 请求体
 - 返回的原始 JSON
 
-## 7. 导出静态数据
+## 8. 导出静态数据
 
 验证 `GET /dump/{type}` 是否工作：
 

@@ -12,9 +12,13 @@ using MegaCrit.Sts2.Core.Context;
 using MegaCrit.Sts2.Core.Entities.Cards;
 using MegaCrit.Sts2.Core.Entities.Creatures;
 using MegaCrit.Sts2.Core.Entities.Players;
+using MegaCrit.Sts2.Core.Assets;
 using MegaCrit.Sts2.Core.GameActions;
 using MegaCrit.Sts2.Core.GameActions.Multiplayer;
 using MegaCrit.Sts2.Core.Logging;
+using MegaCrit.Sts2.Core.Multiplayer;
+using MegaCrit.Sts2.Core.Nodes.Audio;
+using MegaCrit.Sts2.Core.Saves;
 using MegaCrit.Sts2.Core.Map;
 using MegaCrit.Sts2.Core.Models;
 using MegaCrit.Sts2.Core.Nodes;
@@ -73,6 +77,8 @@ public static class ActionRouter
             "use_potion" => await UsePotion(root),
             "discard_potion" => await DiscardPotion(root),
             "choose" => await Choose(root),
+            "return_to_main_menu" => await ReturnToMainMenu(),
+            "continue_run" => await ContinueRun(),
             _ => Error($"Unknown action type: {type}")
         };
         Log.Info($"[Agent] Result: {result}");
@@ -952,6 +958,51 @@ public static class ActionRouter
             }
         }
 
+        return Ok();
+    }
+
+    // ── Meta actions: return to main menu / continue run ──────
+
+    private static async Task<string> ReturnToMainMenu()
+    {
+        var (phase, _) = StateReader.DetectPhasePublic();
+        if (phase == "main_menu")
+            return Error("Already at main menu");
+
+        Log.Info("[Agent] Returning to main menu (no save)");
+        NRunMusicController.Instance?.StopMusic();
+        await NGame.Instance.ReturnToMainMenu();
+
+        return """{"ok":true,"phase":"main_menu"}""";
+    }
+
+    private static async Task<string> ContinueRun()
+    {
+        var (phase, _) = StateReader.DetectPhasePublic();
+        if (phase != "main_menu")
+            return Error($"Not at main menu (current phase: {phase})");
+
+        var saveResult = SaveManager.Instance.LoadRunSave();
+        if (saveResult == null || !saveResult.Success || saveResult.SaveData == null)
+            return Error("No saved run found");
+
+        var save = saveResult.SaveData;
+        var runState = RunState.FromSerializable(save);
+
+        Log.Info($"[Agent] Continuing run: character={save.Players[0].CharacterId}");
+        NAudioManager.Instance?.StopMusic();
+        RunManager.Instance.SetUpSavedSinglePlayer(runState, save);
+
+        SfxCmd.Play(runState.Players[0].Character.CharacterTransitionSfx);
+        await NGame.Instance.Transition.FadeOut(0.8f,
+            runState.Players[0].Character.CharacterSelectTransitionPath);
+        NGame.Instance.ReactionContainer.InitializeNetworking(
+            new NetSingleplayerGameService());
+        await NGame.Instance.LoadRun(runState, save.PreFinishedRoom);
+        await NGame.Instance.Transition.FadeIn();
+
+        // Wait for the game to reach a decision-ready state
+        await WaitForDecisionState(15000);
         return Ok();
     }
 

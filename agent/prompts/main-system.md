@@ -9,6 +9,7 @@
 - `play_cards` — 按顺序打出多张手牌
 - `end_turn` — 结束当前回合并直接返回下一次可决策状态
 - `use_potion` — 使用药水
+- `return_to_main_menu` + `continue_run` — 回档：退出不存档 → 从最近存档点恢复（详见工具描述）
 
 每个工具的描述中包含详细的使用场景和决策要点，调用前请参阅。
 
@@ -31,4 +32,5 @@
 
 ## main_menu
 
-如果在主菜单，输出提示并等待。
+- 首次进入：输出提示并等待。
+- `return_to_main_menu` 之后：立即调用 `continue_run` 恢复游戏。
